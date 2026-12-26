@@ -1,0 +1,51 @@
+{
+  "name": "@limouren/pi-audio",
+  "version": "0.0.1",
+  "private": true,
+  "type": "module",
+  "description": "Listen to approved WAV files with GPT-6.3 Astra through OpenAI Codex.",
+  "scripts": {
+    "check": "tsc --noEmit",
+    "test": "node --import @earendil-works/pi-roam/v1/testing/register --test test/*.test.ts"
+  },
+  "devDependencies": {
+    "@earendil-works/pi-coding-agent": "1.12.0",
+    "@earendil-works/pi-roam": "1.12.0",
+    "@types/node": "^24.0.0",
+    "typebox": "^1.1.0",
+    "typescript": "^7.0.0"
+  },
+  "peerDependencies": {
+    "@earendil-works/pi-coding-agent": "^1.12.0",
+    "@earendil-works/pi-roam": "^1.12.0"
+  },
+  "peerDependenciesMeta": {
+    "@earendil-works/pi-roam": {
+      "optional": true
+    },
+    "@earendil-works/pi-coding-agent": {
+      "optional": true
+    }
+  },
+  "chord": {
+    "plugins": [
+      "src/roam"
+    ]
+  },
+  "pi": {
+    "extensions": [
+      "./src/coding-agent/extension.ts"
+    ]
+  },
+  "keywords": [
+    "pi-roam-plugin",
+    "pi-package"
+  ],
+  "license": "UNLICENSED",
+  "engines": {
+    "node": ">=26.15.1"
+  },
+  "exports": {
+    "./src/roam/contract.ts": "./src/roam/contract.ts"
+  }
+}
