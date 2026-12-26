@@ -1,116 +1,38 @@
-import { hash, randomUUID } from "node:crypto";
-import { placeholder } from "./listen.ts";
-import type { Clip } from "./audio.ts";
-import { inlineAudio } from "./inline.ts";
-
-type Route = { api: string; baseUrl: string; id: string };
-type Pending = {
-  provider: string;
-  callId: string;
-  itemId: string | undefined;
-  text: string;
-  audio: ReturnType<typeof inlineAudio>;
-  expires: number;
-  timer: NodeJS.Timeout;
-  requestHash?: string;
-};
-
-const LIFETIME_MS = 60_000;
-
-function record(value: unknown): value is Record<string, unknown> {
-  return value !== null && typeof value === "object" && !Array.isArray(value);
-}
-
-export function audioRoute(model: Route | undefined) {
-  if (model?.id !== "gpt-6.3-astra") return;
-  if (model.api === "openai-codex-responses" && model.baseUrl === "https://chatgpt.com/backend-api") return "openai-codex";
-  if (model.api === "openai-responses" && model.baseUrl === "https://api.openai.com/v1") return "openai";
-}
+import { audioTool, type Batch, type Item, record } from "./wire.ts";
 
 function hasAudio(parts: unknown) {
   return Array.isArray(parts) && parts.some(part => record(part) && part.type === "input_audio");
 }
 
-function followsResult(item: Record<string, unknown>) {
+function followsResult(item: Item) {
   return item.type === "function_call_output" || item.type === "custom_tool_call_output" || item.type === "configuration_update";
 }
 
-function findOutput(input: unknown[], pending: Pending) {
+export function responses(payload: Item, batch: Batch) {
+  if (!Array.isArray(payload.input)) return;
+  const input: unknown[] = payload.input;
+  // Pi stores the Responses item ID alongside the wire call ID.
+  const [callId, itemId] = batch.callId.split("|");
   let foundCall = false;
-  let target: Record<string, unknown> | undefined;
+  let target: Item | undefined;
   for (const item of input) {
     if (!record(item) || hasAudio(item.output) || hasAudio(item.content) || item.type === "input_audio") return;
     // Sibling results and Pi's trailing configuration update can follow the result, not a new turn.
     if (target && !followsResult(item)) return;
-    if (item.call_id !== pending.callId) continue;
+    if (item.call_id !== callId) continue;
     if (item.type === "function_call") {
-      if (foundCall || (item.name !== "listen" && item.name !== "audio_probe")) return;
-      if (pending.itemId && item.id !== undefined && item.id !== pending.itemId) return;
+      if (foundCall || !audioTool(item.name)) return;
+      if (itemId && item.id !== undefined && item.id !== itemId) return;
       foundCall = true;
-    } else if (item.type === "function_call_output" && !target && item.output === pending.text) {
+    } else if (item.type === "function_call_output" && !target && item.output === batch.text) {
       target = item;
     } else return;
   }
-  return target;
-}
-
-export class AudioQueue {
-  readonly #pending = new Map<string, Pending>();
-  #closed = false;
-
-  prepare(scope: string, provider: string, callId: string, clips: readonly Clip[]): string {
-    if (this.#closed) throw new Error("Audio is disabled.");
-    // Pi stores the Responses item ID alongside the wire call ID.
-    const [wireId, itemId] = callId.split("|");
-    if (!scope || !provider || !wireId || callId.includes("/")) throw new Error("Expected a direct audio tool call.");
-    if (this.#current(scope)) throw new Error("Use one listen call per request with an array of paths.");
-    const audio = inlineAudio(clips);
-    // Distinguish stale tool results even if a host reuses an ID and both batches have identical metadata.
-    const metadata = audio.map(({ label }, i) => audio.length === 1 ? label : `${i + 1}. ${label}`).join("; ");
-    const text = `Prepared ${metadata}. ${placeholder} Ref: ${randomUUID()}.`;
-    this.#pending.set(scope, {
-      provider, callId: wireId, itemId, text, audio,
-      expires: Date.now() + LIFETIME_MS,
-      timer: setTimeout(() => this.clear(scope), LIFETIME_MS).unref(),
-    });
-    return text;
-  }
-
-  attach(scope: string, model: (Route & { provider: string }) | undefined, payload: unknown) {
-    const pending = this.#current(scope);
-    if (!pending) return;
-    if (model?.provider !== pending.provider || audioRoute(model) !== "openai-codex") {
-      this.clear(scope);
-      return;
-    }
-    if (!record(payload) || !Array.isArray(payload.input) || (payload.model !== undefined && payload.model !== model.id)) return;
-    const input: unknown[] = payload.input;
-    const target = findOutput(input, pending);
-    if (!target) return;
-    // The snapshot is immutable. Hash only the original request, without copying large audio URLs into JSON.
-    const digest = hash("sha256", JSON.stringify(payload));
-    if (pending.requestHash && pending.requestHash !== digest) return;
-    pending.requestHash = digest;
-    const output = [{ type: "input_text", text: pending.text }, ...pending.audio.map(clip => clip.part())];
-    return { ...payload, input: input.map(item => item === target ? { ...target, output } : item) };
-  }
-
-  #current(scope: string) {
-    const pending = this.#pending.get(scope);
-    if (pending && Date.now() >= pending.expires) {
-      this.clear(scope);
-      return;
-    }
-    return pending;
-  }
-
-  clear(scope: string) {
-    clearTimeout(this.#pending.get(scope)?.timer);
-    this.#pending.delete(scope);
-  }
-
-  close() {
-    this.#closed = true;
-    for (const scope of this.#pending.keys()) this.clear(scope);
-  }
+  if (!target) return;
+  const media = batch.audio.map(({ mime, data, rate }) => ({
+    type: "input_audio", audio_url: `data:${mime};base64,${data}`,
+    ...(rate && { format: { type: mime, sample_rate: rate } }),
+  }));
+  const output = [{ type: "input_text", text: batch.text }, ...media];
+  return { ...payload, input: input.map(item => item === target ? { ...target, output } : item) };
 }

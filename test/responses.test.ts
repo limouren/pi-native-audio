@@ -2,7 +2,8 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { loadClips, placeholder } from "../src/core/listen.ts";
 import { noiseProbe } from "../src/core/probe.ts";
-import { AudioQueue, audioRoute } from "../src/core/responses.ts";
+import { audioRoute } from "../src/core/provider.ts";
+import { AudioQueue } from "../src/core/queue.ts";
 
 const model = {
   id: "gpt-6.3-astra", api: "openai-codex-responses", baseUrl: "https://chatgpt.com/backend-api", provider: "openai-codex",
@@ -12,7 +13,7 @@ const call = { type: "function_call", name: "listen", call_id: "selected", id: "
 
 function prepare(queue: AudioQueue, provider = model.provider) {
   const { wav } = noiseProbe();
-  const output = queue.prepare(scope, provider, "selected|fc_1", [{ path: "probe.wav", bytes: wav }]);
+  const output = queue.prepare(scope, { ...model, provider }, "selected|fc_1", [{ path: "probe.wav", bytes: wav }]);
   const result = { type: "function_call_output", call_id: "selected", output };
   return { wav, result, payload: { model: model.id, input: [call, result] } };
 }
@@ -59,7 +60,7 @@ test("reject ambiguous, stale or forged results, and existing audio", () => {
 test("require the exact Codex route and retain no snapshot after provider changes", () => {
   const standard = { ...model, api: "openai-responses", baseUrl: "https://api.openai.com/v1" };
   assert.equal(audioRoute(model), "openai-codex");
-  assert.equal(audioRoute(standard), "openai");
+  assert.equal(audioRoute(standard), undefined);
   const provider = "roam-provider-id";
   const active = { ...model, provider };
   for (const switched of [
@@ -75,10 +76,10 @@ test("require the exact Codex route and retain no snapshot after provider change
 
 test("scope snapshots to a single preparation, even when call IDs are reused", () => {
   const queue = new AudioQueue();
-  assert.throws(() => queue.prepare(scope, model.provider, "id", [{ path: "bad.wav", bytes: new Uint8Array() }]), /empty/);
-  assert.throws(() => queue.prepare(scope, model.provider, "selected|fc_1/nested", []), /direct/);
+  assert.throws(() => queue.prepare(scope, model, "id", [{ path: "bad.wav", bytes: new Uint8Array() }]), /empty/);
+  assert.throws(() => queue.prepare(scope, model, "selected|fc_1/nested", []), /direct/);
   const first = prepare(queue);
-  assert.throws(() => queue.prepare(scope, model.provider, "second", [{ path: "two.wav", bytes: first.wav }]), /one listen/);
+  assert.throws(() => queue.prepare(scope, model, "second", [{ path: "two.wav", bytes: first.wav }]), /one listen/);
   assert.equal(queue.attach("other", model, first.payload), undefined);
   assert.equal(new AudioQueue().attach(scope, model, first.payload), undefined);
   assert.ok(queue.attach(scope, model, first.payload));
@@ -107,8 +108,8 @@ test("preserve clip order and raw PCM rate without adding metadata to containers
   const queue = new AudioQueue();
   const { wav } = noiseProbe();
   const raw = wav.subarray(44);
-  const clips = await loadClips(["first.pcm", "second.wav"], 16000, async path => path === "first.pcm" ? raw : wav);
-  const output = queue.prepare(scope, model.provider, "selected", clips);
+  const clips = await loadClips("openai-codex", ["first.pcm", "second.wav"], 16000, async path => path === "first.pcm" ? raw : wav);
+  const output = queue.prepare(scope, model, "selected", clips);
   const result = { type: "function_call_output", call_id: "selected", output };
   const payload = { input: [call, result] };
   const audio = [
@@ -123,8 +124,17 @@ test("preserve clip order and raw PCM rate without adding metadata to containers
 
 test("reject invalid batches and missing PCM rates before opening any file", async () => {
   const read = async () => assert.fail("unexpected read");
-  await assert.rejects(loadClips(["test.wav", "../other.mp3"], undefined, read), /relative/);
-  await assert.rejects(loadClips(["test.wav", "unknown.txt"], undefined, read), /Unsupported/);
-  await assert.rejects(loadClips("raw.pcm", undefined, read), /sampleRate/);
-  await assert.rejects(loadClips("clip.ogg", 8000, read), /PCM/);
+  await assert.rejects(loadClips("openai-codex", ["test.wav", "../other.mp3"], undefined, read), /relative/);
+  await assert.rejects(loadClips("openai-codex", ["test.wav", "unknown.txt"], undefined, read), /Unsupported/);
+  await assert.rejects(loadClips("openai-codex", "raw.pcm", undefined, read), /sampleRate/);
+  await assert.rejects(loadClips("openai-codex", "clip.ogg", 8000, read), /PCM/);
+});
+
+test("apply model-specific file limits and reject incompatible formats before reading", async () => {
+  const read = async () => assert.fail("unexpected read");
+  await assert.rejects(loadClips("openai-codex", "clip.flac", undefined, read), /Astra/);
+  await assert.rejects(loadClips("google", "clip.pcm", 16000, read), /WAV/);
+  await assert.rejects(loadClips("google-vertex", "clip.aac", undefined, read), /Vertex/);
+  const raw = { path: "clip.pcm", sampleRate: 8000, bytes: new Uint8Array(1200 * 16000 + 2) };
+  assert.throws(() => new AudioQueue().prepare(scope, model, "id", [raw]), /20 minutes/);
 });

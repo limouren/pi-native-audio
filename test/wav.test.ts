@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { noiseProbe } from "../src/core/probe.ts";
-import { inspectClip, MAX_AUDIO_BYTES, validatePath } from "../src/core/audio.ts";
+import { formatForPath, inspectClip, MAX_AUDIO_BYTES, mimeForPath, needsSampleRate, validatePath } from "../src/core/audio.ts";
 import { inspectWav } from "../src/core/wav.ts";
 
 function stereoWav(frames: number, sampleRate = 44100) {
@@ -77,33 +77,55 @@ test("inspect extensible PCM and leave compressed WAV duration unknown", () => {
   assert.deepEqual(inspectWav(wav), { channels: 2, sampleRate: 44100 });
 });
 
-test("require a sample rate and complete mono PCM samples", () => {
-  const clip = { path: "recording.PCM", bytes: Buffer.alloc(16000) };
-  for (const sampleRate of [undefined, 7999, 16000.5, 48001, NaN]) {
-    assert.throws(() => inspectClip({ ...clip, sampleRate }), /sampleRate/);
+test("require an explicit rate and count complete mono samples for raw audio", () => {
+  assert.equal(needsSampleRate("audio/wav"), false);
+  for (const [extension, bytesPerSample] of [["pcm", 2], ["l16", 2], ["alaw", 1], ["mulaw", 1]] as const) {
+    const mime = `audio/${extension}`;
+    const path = `recording.${extension.toUpperCase()}`;
+    const bytes = Buffer.alloc(8001 * bytesPerSample);
+    assert.equal(needsSampleRate(mime), true);
+    for (const sampleRate of [undefined, 7999, 16000.5, 48001, NaN]) {
+      assert.throws(() => inspectClip({ path, bytes, sampleRate }), /sampleRate/);
+    }
+    for (const sampleRate of [8000, 48000]) {
+      assert.deepEqual(inspectClip({ path, bytes, sampleRate }), { mime, duration: 8001 / sampleRate, sampleRate, channels: 1 });
+    }
+    if (bytesPerSample === 2) {
+      assert.throws(() => inspectClip({ path, sampleRate: 48000, bytes: Buffer.alloc(1) }), /16-bit/);
+    }
+    assert.throws(() => inspectClip({ path, sampleRate: 48000, bytes: Buffer.alloc(0) }), /empty/);
   }
-  assert.deepEqual(inspectClip({ ...clip, sampleRate: 8000 }), { mime: "audio/pcm", duration: 1, sampleRate: 8000, channels: 1 });
-  assert.throws(() => inspectClip({ ...clip, sampleRate: 48000, bytes: Buffer.alloc(1) }), /16-bit/);
-  assert.throws(() => inspectClip({ ...clip, sampleRate: 48000, bytes: Buffer.alloc(0) }), /empty/);
 });
 
-test("enforce duration for WAV and raw PCM, and size for every format", () => {
-  const frames = 1200 * 8000;
-  const wav = (count: number) => inspectClip({ path: "long.wav", bytes: stereoWav(count, 8000) });
-  assert.equal(wav(frames).duration, 1200);
-  assert.throws(() => wav(frames + 1), /20 minutes/);
-  const pcm = { path: "long.pcm", sampleRate: 8000, bytes: Buffer.alloc((frames + 1) * 2) };
-  assert.throws(() => inspectClip(pcm), /20 minutes/);
+test("enforce the file size limit before header checks", () => {
   assert.throws(() => inspectClip({ path: "long.ogg", bytes: new Uint8Array(MAX_AUDIO_BYTES + 1) }), /37.5 MiB/);
 });
 
-test("check compressed headers without asserting codec, rate or duration", () => {
+test("normalize the final extension without collapsing aliases", () => {
+  assert.equal(formatForPath("a.b/take.2.AiF"), "aif");
+  assert.equal(formatForPath("a.b/take"), "");
+  assert.throws(() => mimeForPath("a.wma"), /Unsupported/);
+});
+
+test("check audio headers without inferring rate or duration", () => {
+  const aiff = "464f524d0000003041494646434f4d4d000000120001000000010010400cfa00000000000000" +
+    "53534e440000000a00000000000000000000";
+  const adts = "fff16040017ffc01182007";
   const headers = [
     ["a.MP3", "audio/mpeg", "fffb54c0"],
     ["a.mp3", "audio/mpeg", "494433040000000000020000fffb54c0"],
     ["a.m4a", "audio/mp4", "00000010667479704d34412000000000"],
     ["a.WeBM", "audio/webm", "1a45dfa3874282847765626d"],
     ["a.ogg", "audio/ogg", "4f6767530002" + "00".repeat(20) + "010100"],
+    ["a.AIFF", "audio/aiff", aiff],
+    ["a.aif", "audio/aiff", aiff],
+    ["a.aac", "audio/aac", adts],
+    ["a.AAC", "audio/aac", "494433040000000000020000" + adts],
+    ["a.flac", "audio/flac", "664c6143800000220480048000000b00074203e800f00000fa00" + "00".repeat(16)],
+    ["a.opus", "audio/opus", "4f6767530002" + "00".repeat(20) + "01134f7075734865616401013801803e0000000000"],
+    ["a.MPEG", "audio/mpeg", "fff5e8c4"],
+    ["a.mpg", "audio/mpeg", "ffff54c0"],
+    ["a.mpga", "audio/mpeg", "fffb54c0"],
   ] as const;
   for (const [path, mime, header] of headers) {
     const bytes = Buffer.from(header, "hex");
@@ -111,5 +133,23 @@ test("check compressed headers without asserting codec, rate or duration", () =>
     assert.throws(() => inspectClip({ path, bytes: stereoWav(2) }), /header/);
     assert.throws(() => inspectClip({ path, bytes: bytes.subarray(0, -1) }), /header/);
   }
-  assert.throws(() => inspectClip({ path: "renamed.flac", bytes: stereoWav(2) }), /Unsupported/);
+});
+
+test("distinguish MPEG audio layers, ADTS and video streams", () => {
+  for (const [path, header] of [
+    ["video.mpeg", "000001ba00000000fff5e8c4"],
+    ["video.mpg", "000001b31600f013"],
+    ["adts.mpga", "fff16040017ffc01182007"],
+    ["layer2.mp3", "fff5e8c4"],
+    ["layer3.aac", "fffb6040017ffc01182007"],
+    ["reserved-rate.aac", "fff17c40017ffc01182007"],
+  ] as const) {
+    assert.throws(() => inspectClip({ path, bytes: Buffer.from(header, "hex") }), /header/);
+  }
+});
+
+test("require OpusHead at the start of the first packet for .opus only", () => {
+  const bytes = Buffer.concat([Buffer.from("OggS\0\x02"), Buffer.alloc(20), Buffer.from("\x01\x14xOpusHead\x01\x01"), Buffer.alloc(9)]);
+  assert.deepEqual(inspectClip({ path: "a.ogg", bytes }), { mime: "audio/ogg" });
+  assert.throws(() => inspectClip({ path: "a.opus", bytes }), /header/);
 });

@@ -1,5 +1,5 @@
 export const toolName = "audio_probe";
-export const description = "Send a synthetic noise-burst WAV to OpenAI for a native audio test. Only on explicit request, once, in a disposable test session. Never reads files.";
+export const description = "Send a synthetic noise-burst WAV to the selected model for a native audio test. Only on explicit request, once, in a disposable test session. Never reads files.";
 
 export function noiseProbe() {
   const bursts = 3 + Math.floor(Math.random() * 4);

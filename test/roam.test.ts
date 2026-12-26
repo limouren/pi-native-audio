@@ -18,7 +18,10 @@ async function fixture(t: TestContext, probeOnly = false) {
   await cp("package.json", join(root, "package.json"));
   if (probeOnly) {
     const worker = join(root, "src/roam/worker.ts");
-    await writeFile(worker, (await readFile(worker, "utf8")).replace("const probeOnly = false;", "const probeOnly = true;"));
+    const source = await readFile(worker, "utf8");
+    await writeFile(worker, source.replace("const probeOnly = false;", "const probeOnly = true;")
+      .replace("const probeModel = api.models.getModel(model.provider, model.modelId);",
+        'const probeModel = { provider: model.provider, id: "gpt-6.3-astra", api: "openai-codex-responses", baseUrl: "https://chatgpt.com/backend-api" };'));
   }
   const server = await testServer({ plugins: [root, TEST_MODEL_PROVIDER] }, context);
   t.after(() => server.close(context));
@@ -27,7 +30,7 @@ async function fixture(t: TestContext, probeOnly = false) {
   return harness;
 }
 
-test("Roam exposes listen by default and rejects non-Codex models at execution", async t => {
+test("Roam exposes listen by default and rejects unsupported models at execution", async t => {
   const harness = await fixture(t);
   const open = await harness.harness(context);
   const root = await open.durable.root(context);

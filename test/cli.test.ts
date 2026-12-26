@@ -14,8 +14,8 @@ const codex = {
   id: "gpt-6.3-astra", provider: "openai-codex", api: "openai-codex-responses", baseUrl: "https://chatgpt.com/backend-api",
 };
 
-function start(cwd: string, flags: Record<string, string | boolean>, reason = "startup") {
-  const ctx = { cwd, model: codex, sessionManager: { getSessionId: () => "test" } } as ExtensionToolContext;
+function start(cwd: string, flags: Record<string, string | boolean>, reason = "startup", model = codex) {
+  const ctx = { cwd, model, sessionManager: { getSessionId: () => "test" } } as ExtensionToolContext;
   const tools = new Map<string, ToolDefinition>();
   const events = new Map<string, (event: object, context: ExtensionToolContext) => unknown>();
   register({
@@ -129,4 +129,30 @@ test("CLI rejects links, devices, directories and oversized files before reading
   await assert.rejects(readAudio(root, "outside.wav", 32), /32 bytes/);
   await truncate(join(root, "outside.wav"), MAX_AUDIO_BYTES + 1);
   await assert.rejects(readAudio(root, "outside.wav"), /exceeds/);
+});
+
+test("CLI rejects indirect Gemini gateways before reading and accepts a direct Google route", async t => {
+  const cwd = await mkdtemp(join(tmpdir(), "pi-audio-"));
+  t.after(() => rm(cwd, { recursive: true, force: true }));
+  const path = "clip.wav";
+  const model = { id: "gemini-4-carbon", provider: "google", api: "google-generative-ai",
+    baseUrl: "https://generativelanguage.googleapis.com/v1beta" };
+  const { tools, ctx, emit } = start(cwd, { "listen-file": path }, "startup", model);
+  const call = () => tools.get("listen")!.execute("id", { path }, undefined, undefined, ctx);
+  ctx.model = { ...ctx.model!, ...codex };
+  await assert.rejects(call(), /Provider changed/);
+  for (const override of [{ provider: "radius" }, { api: "pi-messages" }, { id: "gemini-2.5-flash" },
+    { baseUrl: "https://example.com/v1beta" }, { provider: "antigravity-acp" }]) {
+    ctx.model = { ...ctx.model!, ...model, ...override };
+    await assert.rejects(call(), /direct Google/);
+  }
+  ctx.model = { ...ctx.model!, ...model };
+  await writeFile(join(cwd, path), noiseProbe().wav);
+  const part = (await call()).content[0]!;
+  assert.equal(part.type, "text");
+  const ref = { name: "listen", id: "id" };
+  const contents = [{ role: "model", parts: [{ functionCall: ref }] },
+    { role: "user", parts: [{ functionResponse: { ...ref, response: { output: part.text } } }] }];
+  assert.match(JSON.stringify(emit("before_provider_request", { payload: { contents } })), /inlineData/);
+  emit("agent_end", {});
 });

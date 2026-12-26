@@ -4,7 +4,8 @@ import { Type } from "typebox";
 import { validatePath } from "../core/audio.ts";
 import { listenDescription, loadClips, MAX_CLIPS } from "../core/listen.ts";
 import { description, noiseProbe, toolName } from "../core/probe.ts";
-import { AudioQueue, audioRoute } from "../core/responses.ts";
+import { audioRoute, unsupportedModel } from "../core/provider.ts";
+import { AudioQueue } from "../core/queue.ts";
 import { readAudio } from "./read-audio.ts";
 
 function approvedPaths(pi: ExtensionAPI): string | string[] | undefined {
@@ -35,15 +36,15 @@ function approvedPaths(pi: ExtensionAPI): string | string[] | undefined {
 export default function register(pi: ExtensionAPI) {
   pi.registerFlag("listen-file", {
     type: "string",
-    description: "Allow listen to send one exact project-relative audio file once to OpenAI Codex.",
+    description: "Allow listen to send one exact project-relative audio file once to the active model.",
   });
   pi.registerFlag("listen-files", {
     type: "string",
-    description: "Allow listen to send an ordered batch once to OpenAI Codex. Supply a JSON array of project-relative audio paths.",
+    description: "Allow listen to send an ordered batch once to the active model. Supply a JSON array of project-relative audio paths.",
   });
   pi.registerFlag("audio-probe", {
     type: "boolean",
-    description: "Enable audio_probe for a synthetic OpenAI Codex listening test.",
+    description: "Enable audio_probe for a synthetic listening test.",
   });
 
   // Pi applies CLI flags after the factory runs and retains them across session switches.
@@ -61,10 +62,9 @@ export default function register(pi: ExtensionAPI) {
     function check(ctx: ExtensionContext, signal?: AbortSignal) {
       signal?.throwIfAborted();
       if (!active(ctx)) throw new Error("Audio permission does not apply to this session.");
-      if (ctx.model?.provider !== "openai-codex" || audioRoute(ctx.model) !== "openai-codex") {
-        throw new Error("Select openai-codex/gpt-6.3-astra for native listening.");
-      }
-      return ctx.model.provider;
+      const route = audioRoute(ctx.model);
+      if (!ctx.model || !route || ctx.model.provider !== route) throw new Error(unsupportedModel);
+      return { model: ctx.model, route };
     }
 
     const clear = () => queue.clear(scope);
@@ -83,6 +83,7 @@ export default function register(pi: ExtensionAPI) {
     });
 
     if (approved !== undefined) {
+      const approvedProvider = session.model?.provider;
       let used = false;
       pi.registerTool({
         name: "listen",
@@ -95,13 +96,16 @@ export default function register(pi: ExtensionAPI) {
           sampleRate: Type.Optional(Type.Integer({ minimum: 8000, maximum: 48000 })),
         }),
         async execute(callId, { path, sampleRate }, signal, _update, ctx) {
-          check(ctx, signal);
+          const { model, route } = check(ctx, signal);
+          if (model.provider !== approvedProvider) throw new Error("Provider changed. Restart Pi to authorize this provider.");
           if (used || !isDeepStrictEqual(path, approved)) {
             throw new Error("Start Pi with --listen-file <path> or --listen-files <JSON> to approve the exact path or ordered batch.");
           }
           used = true;
-          const clips = await loadClips(approved, sampleRate, (relative, maxBytes) => readAudio(cwd, relative, maxBytes, signal));
-          const text = queue.prepare(scope, check(ctx, signal), callId, clips);
+          const clips = await loadClips(route, approved, sampleRate, (relative, maxBytes) => readAudio(cwd, relative, maxBytes, signal));
+          const current = check(ctx, signal);
+          if (current.route !== route || current.model.id !== model.id) throw new Error("Model changed during listen.");
+          const text = queue.prepare(scope, model, callId, clips);
           return { content: [{ type: "text", text }], details: {} };
         },
       });
@@ -114,9 +118,9 @@ export default function register(pi: ExtensionAPI) {
         exposure: "model-only",
         parameters: Type.Object({}),
         async execute(callId, _args, signal, _update, ctx) {
-          const provider = check(ctx, signal);
+          const { model } = check(ctx, signal);
           const { wav, bursts, gapAfter } = noiseProbe();
-          const text = queue.prepare(scope, provider, callId, [{ path: "probe.wav", bytes: wav }]);
+          const text = queue.prepare(scope, model, callId, [{ path: "probe.wav", bytes: wav }]);
           return { content: [{ type: "text", text }], details: { bursts, gapAfter } };
         },
       });
