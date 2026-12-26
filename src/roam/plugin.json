@@ -1,0 +1,7 @@
+{
+  "name": "limouren.audio",
+  "version": "0.0.1",
+  "title": "Native audio",
+  "description": "Listen to approved WAV files with GPT-6.3 Astra through OpenAI Codex.",
+  "requires": ["pi.harness", "pi.tools", "pi.providers", "pi.environments"]
+}
