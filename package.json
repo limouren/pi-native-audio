@@ -1,9 +1,23 @@
 {
   "name": "pi-native-audio",
-  "version": "0.0.1",
-  "private": true,
+  "version": "0.1.0",
   "type": "module",
-  "description": "Listen to project audio with Gemini or GPT-6.3 Astra.",
+  "description": "Let Pi listen to project audio with Gemini or GPT-6.3 Astra. Compare takes, check timing, and transcribe speech without FFmpeg.",
+  "author": "limouren",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/limouren/pi-native-audio.git"
+  },
+  "homepage": "https://github.com/limouren/pi-native-audio#readme",
+  "bugs": {
+    "url": "https://github.com/limouren/pi-native-audio/issues"
+  },
+  "files": [
+    "src",
+    "tsconfig.json",
+    "CHANGELOG.md"
+  ],
   "scripts": {
     "check": "tsc --noEmit",
     "test": "node --import @earendil-works/pi-roam/v1/testing/register --test test/*.test.ts"
@@ -17,14 +31,18 @@
     "typescript": "^7.0.0"
   },
   "peerDependencies": {
-    "@earendil-works/pi-coding-agent": "^1.11.0",
-    "@earendil-works/pi-roam": "^1.11.0"
+    "@earendil-works/pi-coding-agent": "*",
+    "@earendil-works/pi-roam": "^1.12.0",
+    "typebox": "*"
   },
   "peerDependenciesMeta": {
     "@earendil-works/pi-roam": {
       "optional": true
     },
     "@earendil-works/pi-coding-agent": {
+      "optional": true
+    },
+    "typebox": {
       "optional": true
     }
   },
@@ -34,16 +52,22 @@
     ]
   },
   "pi": {
+    "image": "https://raw.githubusercontent.com/limouren/pi-native-audio/HEAD/docs/preview.png",
     "extensions": [
       "./src/coding-agent/extension.ts"
     ]
   },
   "keywords": [
+    "pi-package",
     "pi-roam-plugin",
-    "pi-package"
+    "pi-extension",
+    "audio",
+    "gemini",
+    "openai",
+    "transcription",
+    "multimodal"
   ],
-  "license": "UNLICENSED",
   "engines": {
-    "node": ">=26.15.1"
+    "node": ">=22.19.0"
   }
 }

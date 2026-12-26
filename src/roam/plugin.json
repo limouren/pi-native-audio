@@ -1,7 +1,7 @@
 {
   "name": "limouren.audio",
-  "version": "0.0.1",
+  "version": "0.1.0",
   "title": "Native audio",
-  "description": "Listen to project audio with Gemini or GPT-6.3 Astra.",
+  "description": "Let Pi listen to project audio with Gemini or GPT-6.3 Astra. Compare takes, check timing, and transcribe speech without FFmpeg.",
   "requires": ["pi.harness", "pi.tools", "pi.providers", "pi.environments"]
 }
