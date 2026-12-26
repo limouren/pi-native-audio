@@ -1,17 +1,17 @@
 import { BACKGROUND_CONTEXT, type Context } from "@earendil-works/pi-roam/v1";
 import type { ExecutionEnv } from "@earendil-works/pi-roam/v1/worker";
-import { MAX_WAV_BYTES, validatePath } from "../core/wav.ts";
+import { MAX_AUDIO_BYTES, validatePath } from "../core/audio.ts";
 
 async function checkParents(env: ExecutionEnv, path: string, context: Context) {
   const parts = path.split("/");
   for (let i = 1; i < parts.length; i++) {
     const info = await env.fileInfo(parts.slice(0, i).join("/"), context);
     if (!info.ok) throw info.error;
-    if (info.value.kind !== "directory") throw new Error("Select a WAV without symbolic links.");
+    if (info.value.kind !== "directory") throw new Error("Select a file without symbolic links.");
   }
 }
 
-export async function readWav(env: ExecutionEnv, path: string, context: Context) {
+export async function readAudio(env: ExecutionEnv, path: string, context: Context, maxBytes = MAX_AUDIO_BYTES) {
   const relative = validatePath(path);
   await checkParents(env, relative, context);
   const opened = await env.openBinaryReader(relative, { noFollow: true }, context);
@@ -22,10 +22,10 @@ export async function readWav(env: ExecutionEnv, path: string, context: Context)
     await checkParents(env, relative, context);
     const info = await reader.info(context);
     if (!info.ok) throw info.error;
-    if (info.value.size > MAX_WAV_BYTES) throw new Error("WAV exceeds 8 MiB.");
+    if (info.value.size > maxBytes) throw new Error("Audio file too large for the remaining inline budget.");
     const bytes = await reader.read(0, info.value.size + 1, context);
     if (!bytes.ok) throw bytes.error;
-    if (bytes.value.length !== info.value.size) throw new Error("WAV size changed while reading.");
+    if (bytes.value.length !== info.value.size) throw new Error("Audio file size changed while reading.");
     return bytes.value;
   } finally {
     await reader.close(BACKGROUND_CONTEXT);

@@ -1,15 +1,45 @@
+import { isDeepStrictEqual } from "node:util";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
-import { listenDescription } from "../core/listen.ts";
+import { validatePath } from "../core/audio.ts";
+import { listenDescription, loadClips, MAX_CLIPS } from "../core/listen.ts";
 import { description, noiseProbe, toolName } from "../core/probe.ts";
 import { AudioQueue, audioRoute } from "../core/responses.ts";
-import { validatePath } from "../core/wav.ts";
-import { readWav } from "./read-wav.ts";
+import { readAudio } from "./read-audio.ts";
+
+function approvedPaths(pi: ExtensionAPI): string | string[] | undefined {
+  const file = pi.getFlag("listen-file");
+  const files = pi.getFlag("listen-files");
+  if (file !== undefined && files !== undefined) throw new Error("Use either --listen-file or --listen-files, not both.");
+  if (typeof file === "string") {
+    validatePath(file);
+    return file;
+  }
+  if (typeof files !== "string") return;
+
+  const expected = `--listen-files requires a JSON array of 1 to ${MAX_CLIPS} project-relative path strings.`;
+  let paths: unknown;
+  try {
+    paths = JSON.parse(files);
+  } catch (error) {
+    if (error instanceof SyntaxError) throw new Error(expected);
+    throw error;
+  }
+  if (!Array.isArray(paths) || !paths.length || paths.length > MAX_CLIPS || !paths.every(path => typeof path === "string")) {
+    throw new Error(expected);
+  }
+  paths.forEach(validatePath);
+  return paths;
+}
 
 export default function register(pi: ExtensionAPI) {
   pi.registerFlag("listen-file", {
     type: "string",
-    description: "Allow listen to send this project-relative WAV once to OpenAI Codex.",
+    description: "Allow listen to send one exact project-relative audio file once to OpenAI Codex.",
+  });
+  pi.registerFlag("listen-files", {
+    type: "string",
+    description: "Allow listen to send an ordered batch once to OpenAI Codex. Supply a JSON array of project-relative audio paths.",
   });
   pi.registerFlag("audio-probe", {
     type: "boolean",
@@ -19,9 +49,9 @@ export default function register(pi: ExtensionAPI) {
   // Pi applies CLI flags after the factory runs and retains them across session switches.
   pi.on("session_start", ({ reason }, session) => {
     if (reason !== "startup") return;
-    const approved = pi.getFlag("listen-file");
+    const approved = approvedPaths(pi);
     const probe = pi.getFlag("audio-probe") === true;
-    if (typeof approved !== "string" && !probe) return;
+    if (approved === undefined && !probe) return;
     const scope = session.sessionManager.getSessionId();
     const cwd = session.cwd;
     const queue = new AudioQueue();
@@ -52,8 +82,7 @@ export default function register(pi: ExtensionAPI) {
       queue.close();
     });
 
-    if (typeof approved === "string") {
-      validatePath(approved);
+    if (approved !== undefined) {
       let used = false;
       pi.registerTool({
         name: "listen",
@@ -61,13 +90,18 @@ export default function register(pi: ExtensionAPI) {
         description: listenDescription,
         exposure: "model-only",
         executionMode: "sequential",
-        parameters: Type.Object({ path: Type.String() }),
-        async execute(callId, { path }, signal, _update, ctx) {
+        parameters: Type.Object({
+          path: Type.Union([Type.String(), Type.Array(Type.String(), { minItems: 1, maxItems: MAX_CLIPS })]),
+          sampleRate: Type.Optional(Type.Integer({ minimum: 8000, maximum: 48000 })),
+        }),
+        async execute(callId, { path, sampleRate }, signal, _update, ctx) {
           check(ctx, signal);
-          if (used || path !== approved) throw new Error("Start Pi with --listen-file <path> to approve this recording.");
+          if (used || !isDeepStrictEqual(path, approved)) {
+            throw new Error("Start Pi with --listen-file <path> or --listen-files <JSON> to approve the exact path or ordered batch.");
+          }
           used = true;
-          const wav = await readWav(cwd, path, signal);
-          const text = queue.prepare(scope, check(ctx, signal), callId, wav);
+          const clips = await loadClips(approved, sampleRate, (relative, maxBytes) => readAudio(cwd, relative, maxBytes, signal));
+          const text = queue.prepare(scope, check(ctx, signal), callId, clips);
           return { content: [{ type: "text", text }], details: {} };
         },
       });
@@ -82,7 +116,7 @@ export default function register(pi: ExtensionAPI) {
         async execute(callId, _args, signal, _update, ctx) {
           const provider = check(ctx, signal);
           const { wav, bursts, gapAfter } = noiseProbe();
-          const text = queue.prepare(scope, provider, callId, wav);
+          const text = queue.prepare(scope, provider, callId, [{ path: "probe.wav", bytes: wav }]);
           return { content: [{ type: "text", text }], details: { bursts, gapAfter } };
         },
       });

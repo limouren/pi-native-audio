@@ -1,9 +1,10 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { noiseProbe } from "../src/core/probe.ts";
-import { inspectWav, MAX_WAV_BYTES, validatePath } from "../src/core/wav.ts";
+import { inspectClip, MAX_AUDIO_BYTES, validatePath } from "../src/core/audio.ts";
+import { inspectWav } from "../src/core/wav.ts";
 
-function stereoWav(frames: number) {
+function stereoWav(frames: number, sampleRate = 44100) {
   const wav = Buffer.alloc(44 + frames * 4);
   wav.write("RIFF");
   wav.writeUInt32LE(wav.length - 8, 4);
@@ -11,8 +12,8 @@ function stereoWav(frames: number) {
   wav.writeUInt32LE(16, 16);
   wav.writeUInt16LE(1, 20);
   wav.writeUInt16LE(2, 22);
-  wav.writeUInt32LE(44100, 24);
-  wav.writeUInt32LE(44100 * 4, 28);
+  wav.writeUInt32LE(sampleRate, 24);
+  wav.writeUInt32LE(sampleRate * 4, 28);
   wav.writeUInt16LE(4, 32);
   wav.writeUInt16LE(16, 34);
   wav.write("data", 36);
@@ -29,7 +30,8 @@ test("only project-relative file paths are accepted", () => {
 });
 
 test("inspect mono and stereo PCM, including odd-sized metadata and a nonzero byte offset", () => {
-  assert.deepEqual(inspectWav(noiseProbe().wav), { duration: 4, sampleRate: 16000, channels: 1 });
+  assert.deepEqual(inspectClip({ path: "test.WaV", bytes: noiseProbe().wav }),
+    { mime: "audio/wav", duration: 4, sampleRate: 16000, channels: 1 });
   const stereo = stereoWav(508032);
   const junk = Buffer.from("JUNK\x01\0\0\0X\0");
   const wav = Buffer.concat([Buffer.alloc(3), stereo.subarray(0, 12), junk, stereo.subarray(12)]).subarray(3);
@@ -50,7 +52,7 @@ test("reject malformed chunks, including those after valid audio", () => {
   assert.throws(() => inspectWav(duplicate), /Duplicate/);
 });
 
-test("reject compressed, inconsistent or empty audio and enforce both limits", () => {
+test("reject inconsistent or empty WAV data", () => {
   const wav = stereoWav(1);
   wav.writeUInt16LE(3, 20);
   assert.throws(() => inspectWav(wav), /PCM/);
@@ -58,7 +60,56 @@ test("reject compressed, inconsistent or empty audio and enforce both limits", (
   wav.writeUInt32LE(48000, 24);
   assert.throws(() => inspectWav(wav), /rate/);
   assert.throws(() => inspectWav(stereoWav(0)), /empty/);
-  assert.equal(inspectWav(stereoWav(30 * 44100)).duration, 30);
-  assert.throws(() => inspectWav(stereoWav(30 * 44100 + 1)), /30 seconds/);
-  assert.throws(() => inspectWav(new Uint8Array(MAX_WAV_BYTES + 1)), /8 MiB/);
+});
+
+test("inspect extensible PCM and leave compressed WAV duration unknown", () => {
+  const wav = stereoWav(1);
+  const extension = Buffer.from("16001000030000000100000000001000800000aa00389b71", "hex");
+  const extended = Buffer.concat([wav.subarray(0, 36), extension, wav.subarray(36)]);
+  extended.writeUInt32LE(extended.length - 8, 4);
+  extended.writeUInt32LE(40, 16);
+  extended.writeUInt16LE(0xfffe, 20);
+  assert.deepEqual(inspectWav(extended), inspectWav(wav));
+  wav.writeUInt16LE(7, 20);
+  wav.writeUInt16LE(8, 34);
+  wav.writeUInt16LE(2, 32);
+  wav.writeUInt32LE(44100 * 2, 28);
+  assert.deepEqual(inspectWav(wav), { channels: 2, sampleRate: 44100 });
+});
+
+test("require a sample rate and complete mono PCM samples", () => {
+  const clip = { path: "recording.PCM", bytes: Buffer.alloc(16000) };
+  for (const sampleRate of [undefined, 7999, 16000.5, 48001, NaN]) {
+    assert.throws(() => inspectClip({ ...clip, sampleRate }), /sampleRate/);
+  }
+  assert.deepEqual(inspectClip({ ...clip, sampleRate: 8000 }), { mime: "audio/pcm", duration: 1, sampleRate: 8000, channels: 1 });
+  assert.throws(() => inspectClip({ ...clip, sampleRate: 48000, bytes: Buffer.alloc(1) }), /16-bit/);
+  assert.throws(() => inspectClip({ ...clip, sampleRate: 48000, bytes: Buffer.alloc(0) }), /empty/);
+});
+
+test("enforce duration for WAV and raw PCM, and size for every format", () => {
+  const frames = 1200 * 8000;
+  const wav = (count: number) => inspectClip({ path: "long.wav", bytes: stereoWav(count, 8000) });
+  assert.equal(wav(frames).duration, 1200);
+  assert.throws(() => wav(frames + 1), /20 minutes/);
+  const pcm = { path: "long.pcm", sampleRate: 8000, bytes: Buffer.alloc((frames + 1) * 2) };
+  assert.throws(() => inspectClip(pcm), /20 minutes/);
+  assert.throws(() => inspectClip({ path: "long.ogg", bytes: new Uint8Array(MAX_AUDIO_BYTES + 1) }), /37.5 MiB/);
+});
+
+test("check compressed headers without asserting codec, rate or duration", () => {
+  const headers = [
+    ["a.MP3", "audio/mpeg", "fffb54c0"],
+    ["a.mp3", "audio/mpeg", "494433040000000000020000fffb54c0"],
+    ["a.m4a", "audio/mp4", "00000010667479704d34412000000000"],
+    ["a.WeBM", "audio/webm", "1a45dfa3874282847765626d"],
+    ["a.ogg", "audio/ogg", "4f6767530002" + "00".repeat(20) + "010100"],
+  ] as const;
+  for (const [path, mime, header] of headers) {
+    const bytes = Buffer.from(header, "hex");
+    assert.deepEqual(inspectClip({ path, bytes }), { mime });
+    assert.throws(() => inspectClip({ path, bytes: stereoWav(2) }), /header/);
+    assert.throws(() => inspectClip({ path, bytes: bytes.subarray(0, -1) }), /header/);
+  }
+  assert.throws(() => inspectClip({ path: "renamed.flac", bytes: stereoWav(2) }), /Unsupported/);
 });

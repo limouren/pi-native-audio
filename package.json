@@ -3,7 +3,7 @@
   "version": "0.0.1",
   "private": true,
   "type": "module",
-  "description": "Listen to approved WAV files with GPT-6.3 Astra through OpenAI Codex.",
+  "description": "Listen to project audio with GPT-6.3 Astra through OpenAI Codex.",
   "scripts": {
     "check": "tsc --noEmit",
     "test": "node --import @earendil-works/pi-roam/v1/testing/register --test test/*.test.ts"
@@ -44,8 +44,5 @@
   "license": "UNLICENSED",
   "engines": {
     "node": ">=26.15.1"
-  },
-  "exports": {
-    "./src/roam/contract.ts": "./src/roam/contract.ts"
   }
 }

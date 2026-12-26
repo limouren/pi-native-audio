@@ -1,6 +1,7 @@
 import { hash, randomUUID } from "node:crypto";
 import { placeholder } from "./listen.ts";
-import { inspectWav } from "./wav.ts";
+import type { Clip } from "./audio.ts";
+import { inlineAudio } from "./inline.ts";
 
 type Route = { api: string; baseUrl: string; id: string };
 type Pending = {
@@ -8,14 +9,13 @@ type Pending = {
   callId: string;
   itemId: string | undefined;
   text: string;
-  url: string;
+  audio: ReturnType<typeof inlineAudio>;
   expires: number;
   timer: NodeJS.Timeout;
   requestHash?: string;
 };
 
 const LIFETIME_MS = 60_000;
-const MAX_REQUEST_BYTES = 16 * 1024 * 1024;
 
 function record(value: unknown): value is Record<string, unknown> {
   return value !== null && typeof value === "object" && !Array.isArray(value);
@@ -58,19 +58,18 @@ export class AudioQueue {
   readonly #pending = new Map<string, Pending>();
   #closed = false;
 
-  prepare(scope: string, provider: string, callId: string, wav: Uint8Array): string {
+  prepare(scope: string, provider: string, callId: string, clips: readonly Clip[]): string {
     if (this.#closed) throw new Error("Audio is disabled.");
     // Pi stores the Responses item ID alongside the wire call ID.
     const [wireId, itemId] = callId.split("|");
     if (!scope || !provider || !wireId || callId.includes("/")) throw new Error("Expected a direct audio tool call.");
-    if (this.#current(scope)) throw new Error("Only one recording can be prepared per request.");
-    const { duration, sampleRate, channels } = inspectWav(wav);
-    // Distinguish stale tool results even if a host reuses an ID and both WAVs have identical metadata.
-    const metadata = `${duration.toFixed(2)} s, ${sampleRate} Hz, ${channels === 1 ? "mono" : "stereo"}`;
-    const text = `Prepared WAV: ${metadata}. ${placeholder} Ref: ${randomUUID()}.`;
+    if (this.#current(scope)) throw new Error("Use one listen call per request with an array of paths.");
+    const audio = inlineAudio(clips);
+    // Distinguish stale tool results even if a host reuses an ID and both batches have identical metadata.
+    const metadata = audio.map(({ label }, i) => audio.length === 1 ? label : `${i + 1}. ${label}`).join("; ");
+    const text = `Prepared ${metadata}. ${placeholder} Ref: ${randomUUID()}.`;
     this.#pending.set(scope, {
-      provider, callId: wireId, itemId, text,
-      url: `data:audio/wav;base64,${Buffer.from(wav).toString("base64")}`,
+      provider, callId: wireId, itemId, text, audio,
       expires: Date.now() + LIFETIME_MS,
       timer: setTimeout(() => this.clear(scope), LIFETIME_MS).unref(),
     });
@@ -88,15 +87,12 @@ export class AudioQueue {
     const input: unknown[] = payload.input;
     const target = findOutput(input, pending);
     if (!target) return;
-    const output = [{ type: "input_text", text: pending.text }, { type: "input_audio", audio_url: pending.url }];
-    const request = { ...payload, input: input.map(item => item === target ? { ...target, output } : item) };
-    const serialized = JSON.stringify(request);
-    if (Buffer.byteLength(serialized) > MAX_REQUEST_BYTES) return;
-    // Permit an identical retry without retaining the rest of the conversation.
-    const digest = hash("sha256", serialized);
+    // The snapshot is immutable. Hash only the original request, without copying large audio URLs into JSON.
+    const digest = hash("sha256", JSON.stringify(payload));
     if (pending.requestHash && pending.requestHash !== digest) return;
     pending.requestHash = digest;
-    return request;
+    const output = [{ type: "input_text", text: pending.text }, ...pending.audio.map(clip => clip.part())];
+    return { ...payload, input: input.map(item => item === target ? { ...target, output } : item) };
   }
 
   #current(scope: string) {

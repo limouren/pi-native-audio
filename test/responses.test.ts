@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { placeholder } from "../src/core/listen.ts";
+import { loadClips, placeholder } from "../src/core/listen.ts";
 import { noiseProbe } from "../src/core/probe.ts";
 import { AudioQueue, audioRoute } from "../src/core/responses.ts";
 
@@ -12,7 +12,7 @@ const call = { type: "function_call", name: "listen", call_id: "selected", id: "
 
 function prepare(queue: AudioQueue, provider = model.provider) {
   const { wav } = noiseProbe();
-  const output = queue.prepare(scope, provider, "selected|fc_1", wav);
+  const output = queue.prepare(scope, provider, "selected|fc_1", [{ path: "probe.wav", bytes: wav }]);
   const result = { type: "function_call_output", call_id: "selected", output };
   return { wav, result, payload: { model: model.id, input: [call, result] } };
 }
@@ -40,7 +40,7 @@ test("preserve siblings, text and snapshot on retries without changing the origi
   queue.close();
 });
 
-test("reject ambiguous, stale or forged results, existing audio and oversized final requests", () => {
+test("reject ambiguous, stale or forged results, and existing audio", () => {
   const queue = new AudioQueue();
   const { result, payload } = prepare(queue);
   const other = { ...result, call_id: "other" };
@@ -53,7 +53,6 @@ test("reject ambiguous, stale or forged results, existing audio and oversized fi
     [call, result, { ...other, output: [{ type: "input_audio" }] }],
   ]) assert.equal(queue.attach(scope, model, { input }), undefined);
   assert.equal(queue.attach(scope, model, { ...payload, model: "another" }), undefined);
-  assert.equal(queue.attach(scope, model, { ...payload, instructions: "a".repeat(16 * 1024 * 1024) }), undefined);
   queue.close();
 });
 
@@ -76,10 +75,10 @@ test("require the exact Codex route and retain no snapshot after provider change
 
 test("scope snapshots to a single preparation, even when call IDs are reused", () => {
   const queue = new AudioQueue();
-  assert.throws(() => queue.prepare(scope, model.provider, "id", new Uint8Array()), /WAVE/);
-  assert.throws(() => queue.prepare(scope, model.provider, "selected|fc_1/nested", noiseProbe().wav), /direct/);
+  assert.throws(() => queue.prepare(scope, model.provider, "id", [{ path: "bad.wav", bytes: new Uint8Array() }]), /empty/);
+  assert.throws(() => queue.prepare(scope, model.provider, "selected|fc_1/nested", []), /direct/);
   const first = prepare(queue);
-  assert.throws(() => queue.prepare(scope, model.provider, "second", first.wav), /one recording/);
+  assert.throws(() => queue.prepare(scope, model.provider, "second", [{ path: "two.wav", bytes: first.wav }]), /one listen/);
   assert.equal(queue.attach("other", model, first.payload), undefined);
   assert.equal(new AudioQueue().attach(scope, model, first.payload), undefined);
   assert.ok(queue.attach(scope, model, first.payload));
@@ -102,4 +101,30 @@ test("expire even if dispatch or a retry runs before the timer callback", t => {
   const next = prepare(queue);
   t.mock.timers.tick(60_000);
   assert.equal(queue.attach(scope, model, next.payload), undefined);
+});
+
+test("preserve clip order and raw PCM rate without adding metadata to containers", async () => {
+  const queue = new AudioQueue();
+  const { wav } = noiseProbe();
+  const raw = wav.subarray(44);
+  const clips = await loadClips(["first.pcm", "second.wav"], 16000, async path => path === "first.pcm" ? raw : wav);
+  const output = queue.prepare(scope, model.provider, "selected", clips);
+  const result = { type: "function_call_output", call_id: "selected", output };
+  const payload = { input: [call, result] };
+  const audio = [
+    { type: "input_audio", audio_url: `data:audio/pcm;base64,${raw.toString("base64")}`, format: { type: "audio/pcm", sample_rate: 16000 } },
+    { type: "input_audio", audio_url: `data:audio/wav;base64,${wav.toString("base64")}` },
+  ];
+  assert.deepEqual(queue.attach(scope, model, payload), {
+    input: [call, { ...result, output: [{ type: "input_text", text: output }, ...audio] }],
+  });
+  queue.close();
+});
+
+test("reject invalid batches and missing PCM rates before opening any file", async () => {
+  const read = async () => assert.fail("unexpected read");
+  await assert.rejects(loadClips(["test.wav", "../other.mp3"], undefined, read), /relative/);
+  await assert.rejects(loadClips(["test.wav", "unknown.txt"], undefined, read), /Unsupported/);
+  await assert.rejects(loadClips("raw.pcm", undefined, read), /sampleRate/);
+  await assert.rejects(loadClips("clip.ogg", 8000, read), /PCM/);
 });

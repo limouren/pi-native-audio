@@ -4,14 +4,12 @@ import { join } from "node:path";
 import assert from "node:assert/strict";
 import { test, type TestContext } from "node:test";
 import { BACKGROUND_CONTEXT as context } from "@earendil-works/pi-roam/v1";
-import { makeThing, Things } from "@earendil-works/pi-roam/v1/server";
-import { owner, TEST_MODEL_PROVIDER, testHarness, testServer } from "@earendil-works/pi-roam/v1/testing";
+import { TEST_MODEL_PROVIDER, testHarness, testServer } from "@earendil-works/pi-roam/v1/testing";
 import { fauxAssistantMessage, fauxToolCall, NodeExecutionEnv } from "@earendil-works/pi-roam/v1/worker";
+import { MAX_AUDIO_BYTES } from "../src/core/audio.ts";
 import { placeholder } from "../src/core/listen.ts";
 import { noiseProbe, toolName } from "../src/core/probe.ts";
-import { MAX_WAV_BYTES } from "../src/core/wav.ts";
-import { ListenKind } from "../src/roam/contract.ts";
-import { readWav } from "../src/roam/read.ts";
+import { readAudio } from "../src/roam/read.ts";
 
 async function fixture(t: TestContext, probeOnly = false) {
   const root = await mkdtemp(join(tmpdir(), "pi-audio-"));
@@ -26,24 +24,15 @@ async function fixture(t: TestContext, probeOnly = false) {
   t.after(() => server.close(context));
   const harness = await testHarness(server, { plugins: [root] }, context);
   t.after(() => harness.close(context));
-  return { server, harness };
+  return harness;
 }
 
-test("Roam exposes listen only with a session grant and rejects a non-Codex model", async t => {
-  const { server, harness } = await fixture(t);
-  const by = await owner(server, context);
+test("Roam exposes listen by default and rejects non-Codex models at execution", async t => {
+  const harness = await fixture(t);
   const open = await harness.harness(context);
   const root = await open.durable.root(context);
-  const names = async () => {
-    await open.ready(context);
-    return (await root.agent(context)).tools.map(tool => tool.name);
-  };
-  assert(!(await names()).includes("listen"));
-  const { thing } = await server.host.root(async ctx => makeThing(await ctx.get(Things, {}), ListenKind, {
-    workspace: harness.workspace, name: "Listen", input: {}, by: { kind: "person", person: by.person },
-  }, ctx), context);
-  await harness.held(thing, held => held.granted.has("use"), context);
-  const tools = await names();
+  await open.ready(context);
+  const tools = (await root.agent(context)).tools.map(tool => tool.name);
   assert(tools.includes("listen"));
   assert(!tools.includes(toolName));
   harness.respond([
@@ -57,7 +46,7 @@ test("Roam exposes listen only with a session grant and rejects a non-Codex mode
 });
 
 test("Roam adds synthetic audio only to a matching Codex result, including retries", async t => {
-  const { harness } = await fixture(t, true);
+  const harness = await fixture(t, true);
   const captured: unknown[] = [];
   let text = "";
   harness.respond([
@@ -97,12 +86,13 @@ test("Roam reads a bounded regular file from the conversation environment withou
   const { wav } = noiseProbe();
   const path = join(cwd, "out/sample.wav");
   await writeFile(path, wav);
-  assert(Buffer.from(await readWav(env, "out/sample.wav", context)).equals(wav));
+  assert(Buffer.from(await readAudio(env, "out/sample.wav", context)).equals(wav));
+  await assert.rejects(readAudio(env, "out/sample.wav", context, wav.length - 1), /too large/i);
   await symlink(root, join(cwd, "outside"));
   await symlink(path, join(cwd, "link.wav"));
-  await assert.rejects(readWav(env, "outside/project/out/sample.wav", context), /symbolic/);
-  await assert.rejects(readWav(env, "link.wav", context));
-  await assert.rejects(readWav(env, "out", context));
-  await truncate(path, MAX_WAV_BYTES + 1);
-  await assert.rejects(readWav(env, "out/sample.wav", context), /8 MiB/);
+  await assert.rejects(readAudio(env, "outside/project/out/sample.wav", context), /symbolic/);
+  await assert.rejects(readAudio(env, "link.wav", context));
+  await assert.rejects(readAudio(env, "out", context));
+  await truncate(path, MAX_AUDIO_BYTES + 1);
+  await assert.rejects(readAudio(env, "out/sample.wav", context), /too large/i);
 });
