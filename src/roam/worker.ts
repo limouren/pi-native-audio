@@ -19,22 +19,25 @@ import { readWav } from "./read.ts";
 // Only a disposable test build replaces the real tool with a synthetic diagnostic.
 const probeOnly = false;
 
-function hasAccess(holding: Holding | null | undefined, grant: string, provider: string, machine: string) {
-  if (!holding) return false;
+function accessError(holding: Holding | null | undefined, grant: string, provider: string, machine: string) {
+  if (!holding) return "Session permissions are unavailable.";
   const { things } = holding;
   const permission = things.get(ListenKind.name)?.at(-1);
-  const codex = things.get(interfaceSlot("pi.providers.model-provider", "pi.providers"))
+  // Built-in interface slots use the plugin folder name, not its pi-prefixed namespace.
+  const codex = things.get(interfaceSlot("pi.providers.model-provider", "providers"))
     ?.find(item => item.thing === provider && item.kind === "pi.providers.openai-codex");
-  const computer = things.get(interfaceSlot("pi.environments.machine", "pi.environments"))
+  const computer = things.get(interfaceSlot("pi.environments.machine", "environments"))
     ?.find(item => item.thing === machine);
   const coding = things.get(CodingToolsKind.name)?.at(-1) as HeldThing<typeof CodingToolsKind> | undefined;
   if (permission?.thing !== grant || permission.depth !== 0 || permission.ref.state.value.kind !== "live" ||
-      !permission.ref.granted.has("use")) return false;
-  if (codex?.ref.state.value.kind !== "live" || !codex.ref.granted.has("use")) return false;
-  if (computer?.ref.state.value.kind !== "live" || !computer.ref.granted.has("work")) return false;
-  if (coding?.ref.state.value.kind !== "live") return false;
+      !permission.ref.granted.has("use")) return "Enable Listen to WAV files in this session.";
+  if (!codex) return "The selected provider is not held as an OpenAI Codex provider.";
+  if (codex.ref.state.value.kind !== "live" || !codex.ref.granted.has("use")) return "Listen requires Use on OpenAI Codex.";
+  if (!computer) return "The selected machine is not held in this session.";
+  if (computer.ref.state.value.kind !== "live" || !computer.ref.granted.has("work")) return "Listen requires Work on this machine.";
+  if (coding?.ref.state.value.kind !== "live") return "Coding tools are unavailable.";
   const use = withTicks(coding.ref, "use");
-  return use !== undefined && !use.disabled.value.includes("read");
+  if (!use || use.disabled.value.includes("read")) return "Listen requires Read in Coding tools.";
 }
 
 type Approval = Location & { path: string; provider: string; request: string; grant: string; worker: string };
@@ -57,7 +60,7 @@ export default defineFacet(host => {
     });
     self.on(held, () => {
       for (const [scope, { grant, provider, machine }] of approvals) {
-        if (!hasAccess(held.value, grant, provider, machine)) clear(scope);
+        if (accessError(held.value, grant, provider, machine)) clear(scope);
       }
     });
     const hooks = [hook(GenerationTask, {
@@ -69,7 +72,7 @@ export default defineFacet(host => {
           const location = await harness.value?.location(scope, context);
           if (location?.machine !== approved.machine || location.folder !== approved.folder ||
               audioRoute(api.models.getModel(model.provider, model.id)) !== "openai-codex" ||
-              !hasAccess(held.value, approved.grant, model.provider, approved.machine)) {
+              accessError(held.value, approved.grant, model.provider, approved.machine)) {
             clear(scope);
             return;
           }
@@ -113,11 +116,12 @@ export default defineFacet(host => {
           }
           const { provider } = model;
           const location = await harness.value?.location(scope, context);
-          if (!location || !api.env || api.env.cwd !== location.folder ||
-              !hasAccess(held.value, grant.thing, provider, location.machine)) {
-            throw new Error("Listen requires session access, OpenAI Codex, machine Work and coding Read.");
-          }
+          if (!location) throw new Error("Set a machine and working folder for this conversation.");
+          if (!api.env) throw new Error("The working environment is unavailable.");
           const { machine, folder } = location;
+          if (api.env.cwd !== folder) throw new Error("The working folder changed during the listen request.");
+          const denied = accessError(held.value, grant.thing, provider, machine);
+          if (denied) throw new Error(denied);
           const approved = api.checkpoint;
           if (!approved) {
             const input = { path, machine, folder, provider };
@@ -139,12 +143,12 @@ export default defineFacet(host => {
           }
           // A session can move to the same path on another machine while approval is pending.
           const reader = await harness.value?.env({ machine: approved.machine, folder: approved.folder }, context);
-          if (!reader || reader.cwd !== approved.folder || !hasAccess(held.value, grant.thing, provider, machine)) {
+          if (!reader || reader.cwd !== approved.folder || accessError(held.value, grant.thing, provider, machine)) {
             throw new Error("The approved machine or folder is no longer available.");
           }
           const wav = await readWav(reader, path, context);
           context.abortSignal?.throwIfAborted();
-          if (!hasAccess(held.value, grant.thing, provider, machine)) throw new Error("Listen access withdrawn.");
+          if (accessError(held.value, grant.thing, provider, machine)) throw new Error("Listen access withdrawn.");
           const text = queue.prepare(scope, provider, api.callId, wav);
           approvals.set(scope, approved);
           return { output: [{ type: "text", text }] };
