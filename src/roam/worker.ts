@@ -6,14 +6,10 @@ import {
   defineTool, HarnessPlugins, type HeldThing, HeldThings, type Holding, interfaceSlot, SessionHarness,
 } from "@earendil-works/pi-roam/v1/worker/harness";
 import { listenDescription, loadClips, MAX_CLIPS } from "../core/listen.ts";
-import { description, noiseProbe, toolName } from "../core/probe.ts";
 import { type AudioRoute, audioRoute, unsupportedModel } from "../core/provider.ts";
 import { AudioQueue } from "../core/queue.ts";
 import { audio } from "./plugin.ts";
 import { readAudio } from "./read.ts";
-
-// Only a disposable test build replaces the real tool with a synthetic diagnostic.
-const probeOnly = false;
 
 function accessError(holding: Holding | null | undefined, provider: string, route: AudioRoute, machine: string) {
   if (!holding) return "Session permissions are unavailable.";
@@ -62,16 +58,14 @@ export default defineFacet(host => {
     const hooks = [hook(GenerationTask, {
       async beforeProviderRequest({ model, payload }, api, context) {
         const scope = conversationKey(api.conversationId);
-        if (!probeOnly) {
-          const source = sources.get(scope);
-          if (!source) return;
-          const location = await harness.value?.location(scope, context);
-          if (model.provider !== source.provider || location?.machine !== source.machine || location.folder !== source.folder ||
-              audioRoute(api.models.getModel(model.provider, model.id)) !== source.route ||
-              accessError(held.value, model.provider, source.route, source.machine)) {
-            clear(scope);
-            return;
-          }
+        const source = sources.get(scope);
+        if (!source) return;
+        const location = await harness.value?.location(scope, context);
+        if (model.provider !== source.provider || location?.machine !== source.machine || location.folder !== source.folder ||
+            audioRoute(api.models.getModel(model.provider, model.id)) !== source.route ||
+            accessError(held.value, model.provider, source.route, source.machine)) {
+          clear(scope);
+          return;
         }
         const changed = queue.attach(scope, model, payload);
         return changed ? { payload: changed } : undefined;
@@ -81,23 +75,6 @@ export default defineFacet(host => {
       },
       onRunEnd(_end, api) { clear(conversationKey(api.conversationId)); },
     })];
-
-    if (probeOnly) {
-      const probe = defineTool({
-        name: toolName, direct: true, callers: ["model"], description, parameters: obj({}),
-        async execute(_args, api, context) {
-          const { model } = await api.agent(context);
-          if (!model) throw new Error("No model selected.");
-          const probeModel = api.models.getModel(model.provider, model.modelId);
-          if (!probeModel) throw new Error(unsupportedModel);
-          const { wav, bursts, gapAfter } = noiseProbe();
-          const text = queue.prepare(conversationKey(api.conversationId), probeModel, api.callId, [{ path: "probe.wav", bytes: wav }]);
-          return { output: [{ type: "text", text }], details: { bursts, gapAfter } };
-        },
-      });
-      self.contribute(HarnessPlugins, [defineExtension({ name: audio.id("probe"), tools: [probe], hooks })]);
-      return;
-    }
 
     const listen = defineTool({
       name: "listen", direct: true, scope: "main", callers: ["model"],

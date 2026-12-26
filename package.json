@@ -1,5 +1,5 @@
 {
-  "name": "@limouren/pi-audio",
+  "name": "pi-native-audio",
   "version": "0.0.1",
   "private": true,
   "type": "module",
@@ -17,8 +17,8 @@
     "typescript": "^7.0.0"
   },
   "peerDependencies": {
-    "@earendil-works/pi-coding-agent": "^1.12.0",
-    "@earendil-works/pi-roam": "^1.12.0"
+    "@earendil-works/pi-coding-agent": "^1.11.0",
+    "@earendil-works/pi-roam": "^1.11.0"
   },
   "peerDependenciesMeta": {
     "@earendil-works/pi-roam": {
