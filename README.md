@@ -1,37 +1,59 @@
 # Pi Audio
 
-Use `listen` to send one approved WAV to GPT-6.3 Astra through the **OpenAI Codex** provider. It adds the actual recording to a tool result in the current conversation. It does not replace `read`, create a transcript, use a separate inference service, or change your selected provider.
+Use `listen` to send one or more recordings to GPT-6.3 Astra through **OpenAI Codex**. The model receives the original audio in its tool result, not a transcript or measurements. The plugin does not change providers, replace `read`, transcode files or use the Files API.
+
+## Pi Roam
+
+Install the source once with `pi-roam plugin install "$HOME/pi-audio"`. Select **OpenAI Codex → GPT-6.3 Astra**. Ask the main agent to listen to a file or compare several recordings. For example:
+
+> Use one listen call to compare `before.wav` and `after.m4a`. Which take has a longer pause after the first sentence?
+
+**Enabling this plugin makes `listen` available across Roam without a separate setting or per-file prompt.** The model can send recordings from its working folder if it has machine Work, Coding tools Read and Use on the Codex provider. The tool checks the provider, model and permissions before reading and before attaching audio. The old session setting does not control access. To disable the tool, turn off **Native audio** on the Plugins page. See [Roam setup and privacy](src/roam/README.md).
 
 ## Pi coding agent
 
-In Pi, sign in to **OpenAI Codex**. From the folder that contains your recording, start a one-off session:
+Sign in to **OpenAI Codex**. From a trusted folder on Linux or macOS, run:
 
 ```sh
 pi -e "$HOME/pi-audio/src/coding-agent/extension.ts" \
   --model openai-codex/gpt-6.3-astra \
   --listen-file out/hello-zh.wav \
-  -p 'Use listen once on out/hello-zh.wav. Transcribe what you hear in Traditional Chinese and mark uncertain syllables with timestamps.'
+  -p 'Listen to out/hello-zh.wav. Transcribe in Traditional Chinese and mark uncertain syllables.'
 ```
 
-The flag authorizes one read of that exact relative path. It does not send the file until the tool is called. Use the same spelling in the prompt. An attempted read consumes the grant, even on a file error. To retry, start a fresh session with the flag. Omit the flag to disable listening. The local CLI reader supports Linux and macOS. To load the extension automatically, run `pi install "$HOME/pi-audio"`; undo with `pi remove "$HOME/pi-audio"`. Loading the extension does not grant file access.
+For a comparison, supply the exact paths in order as a JSON array:
 
-## Pi Roam
+```sh
+pi -e "$HOME/pi-audio/src/coding-agent/extension.ts" \
+  --model openai-codex/gpt-6.3-astra \
+  --listen-files '["before.wav","after.m4a"]' \
+  -p 'Use listen once with path ["before.wav","after.m4a"]. Compare the pauses.'
+```
 
-Install the folder with `pi-roam plugin install "$HOME/pi-audio"` if it is not already listed. Choose **OpenAI Codex → GPT-6.3 Astra**, then add **Listen to WAV files** in that session's Settings. Ask the main agent to listen to the WAV. Verify the folder, machine and file before approving each send. Remove the setting to disable listening in the session. To uninstall, remove the folder source on the Plugins page. See [Roam setup](src/roam/README.md).
+Choose one flag. It authorizes a single attempt, even on a file error. Without either flag the CLI does not register `listen`. `pi install "$HOME/pi-audio"` loads the extension automatically; `pi remove "$HOME/pi-audio"` undoes that installation.
 
-## Limits and privacy
+## Input and limits
 
-- Use a trusted working folder. The plugin rejects traversal and symbolic links. Files or directories in a writable project can change during approval. The CLI also rejects hard links.
-- Use 16-bit mono or stereo PCM in a RIFF/WAVE file. The limits are 30 seconds, 8 MiB per WAV, one recording per request, and 16 MiB for the serialized request including history. No automatic splitting or transcoding.
-- Approval sends the entire WAV, including metadata, to OpenAI. Use is subject to your plan's limits. The plugin holds a snapshot for matching retries for at most 60 seconds. It stores no audio in tool details or conversation history. File paths, metadata and answers can remain in history. Transport caches, provider retention, and other extensions that inspect outbound requests are outside the plugin's control.
-- A “Prepared WAV” result is not confirmation of receipt. If the answer is `NO AUDIO`, do not rely on an assessment. Check the provider and limits, then approve a fresh listen. A resumed conversation cannot replay the file from history.
-- `openai/gpt-6.3-astra` with ChatGPT subscription sharing rejected audio in testing. Select `openai-codex/gpt-6.3-astra` explicitly. There is no automatic fallback.
+| Files | Tool arguments |
+|---|---|
+| WAV, MP3, M4A, WebM, Ogg | `{"path":"clip.mp3"}` |
+| Raw mono signed 16-bit little-endian PCM | `{"path":"mic.pcm","sampleRate":16000}` |
+| Ordered batch, including raw PCM | `{"path":["a.ogg","b.pcm"],"sampleRate":24000}` |
+
+Only raw PCM needs a sample rate. Specify an integer from 8,000 to 48,000 Hz. All raw clips in the same call use that rate. No FFmpeg installation is required.
+
+- **Astra:** 20 minutes per recording, 50 MiB per inline Base64 data URL including its prefix (just under 37.5 MiB per source file), and 64 MiB of decoded audio across the request, including prior context. OpenAI checks codec support, compressed duration and total decoded size. A file that fits the local checks can still exceed the provider's limits.
+- **Plugin:** one `listen` call per model request, up to 32 paths and 64 MiB of source data in that call. These local memory limits are separate from the decoded limit. Use short clips in a fresh conversation if a request is too large.
+- **Access:** use `/` and paths relative to a trusted working folder. The readers reject traversal and symbolic links. The CLI also rejects hard links. Do not use a folder where someone can swap directories during a read.
+- **Privacy:** each call sends the complete files, including metadata. Paths, descriptions and replies can remain in history. Audio stays out of tool history. The plugin holds an in-memory snapshot for matching retries for up to 60 seconds. Transport caches, other plugins that inspect outbound requests, and provider retention are separate.
+
+A prepared result is not proof of receipt. If the model reports `NO AUDIO`, do not rely on a listening judgment. Check the selected provider and limits. The ordinary OpenAI provider with ChatGPT subscription sharing rejected audio in testing. The plugin never switches providers automatically.
 
 ## Verify
 
-Tested with Pi coding agent and Pi Roam 1.12.0. For development, use Node 26.15.1 or later, then run `npm ci --ignore-scripts`, `npm run check`, `pi-roam plugin check .` and `npm test`. Offline tests do not need a login.
+Tested with Pi coding agent and Pi Roam 1.12.0. For development, use Node 26.15.1 or later. Run `npm ci --ignore-scripts`, `npm run check`, `pi-roam plugin check .` and `npm test`. Offline tests do not need a login.
 
-For a live CLI check, run this in a fresh session. It generates four seconds of synthetic noise and never opens a recording.
+For a live CLI check, run this in a fresh session. It generates four seconds of synthetic noise and never opens a recording:
 
 ```sh
 pi -ne -ns -np -nc -na --no-mcp --no-builtin-tools --no-session \
@@ -40,8 +62,8 @@ pi -ne -ns -np -nc -na --no-mcp --no-builtin-tools --no-session \
   -p 'Call audio_probe once. How many bursts are there? After which burst is the longest internal gap? Number from 1. If audio is absent, say NO AUDIO.'
 ```
 
-Compare the reply with `bursts` and `gapAfter` in the tool execution details. Repeat without `--audio-probe` as a negative control. This verifies transport, not pronunciation accuracy.
+Compare the reply with `bursts` and `gapAfter` in the tool execution details. Repeat without `--audio-probe` as a negative control. To test real file handling, use fresh synthetic clips with hidden patterns in each container and compare the reported pairs in order. This verifies transport, not pronunciation accuracy.
 
 ## Compatibility
 
-This adapter depends on the Codex request format in Pi 1.12.0. Recheck [upstream Pi #3200](https://github.com/earendil-works/pi/issues/3200) on upgrades. When both hosts support native audio **tool results**, repeat the blind and negative checks and verify approval and replay behavior. Disable this adapter before enabling a replacement.
+The shared core validates clips, encodes inline audio and matches the current tool result in the outgoing [Responses request](https://developers.openai.com/api/reference/resources/responses/methods/create). The hosts handle file access and provider identity. See [OpenAI audio understanding](https://developers.openai.com/api/docs/guides/audio-understanding) for model limits. Recheck [Pi #3200](https://github.com/earendil-works/pi/issues/3200) on upgrades. Disable this adapter before enabling a native replacement.

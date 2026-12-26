@@ -1,23 +1,25 @@
 # Native audio
 
-`listen({ path })` sends one approved recording to GPT-6.3 Astra through your active OpenAI Codex account. It uses the existing model request. It does not change providers, transcribe separately or change `read`.
+Ask the main agent to listen to recordings in its working folder using GPT-6.3 Astra on OpenAI Codex. The plugin adds audio to the current model request. It does not transcribe separately, change providers, or use the Files API.
 
-## Enable listening in one session
+## Listen
 
-1. In a trusted project session, select **OpenAI Codex** and **GPT-6.3 Astra**. Keep **Work** on the machine and **Read** in Coding tools enabled.
-2. Open the **session's** Settings. Choose **+ New**, expand configuration if needed, and add **Listen to WAV files**. A person with Editor access must add it. Adding it in a parent workspace does not enable listening.
-3. Ask the main agent to call `listen` once with a path relative to its current working folder, for example `out/hello-zh.wav`.
-4. Check the path, folder, machine and provider in the approval request. Choose **Yes** only if the **entire WAV**, including metadata, may go to OpenAI. A session editor can approve. If the worker restarts while waiting, request a new listen and approve it again. Each call needs a new approval; a chat message does not grant access.
-5. Remove **Listen to WAV files** from that session's Settings to turn it off.
+Select **OpenAI Codex → GPT-6.3 Astra**. Then ask, for example:
 
-Use 16-bit PCM WAV, mono or stereo, at most 30 seconds and 8 MiB. Use `/` between path components. The plugin rejects symbolic links and reads a bounded snapshot after approval. Do not use a folder where someone could swap files or directories during approval or reading. The machine API can pin an open file but cannot lock its parent directories.
+- “Listen to `out/take.mp3`. When does the speaker pause?”
+- “Compare `a.wav` and `b.m4a` in one listen call. Which voice sounds clearer?”
+- “Listen to `mic.pcm` at 16000 Hz.”
 
-**Prepared** does not mean **heard**. If the agent reports `NO AUDIO`, do not rely on a listening judgment. Check the account, model, permissions and file limits. A request over 16 MiB including history will not carry audio. Start a fresh request and approve the file again if needed.
+The plugin accepts WAV, MP3, M4A, WebM, Ogg and raw PCM. For raw PCM, specify the sample rate (8000–48000 Hz). Use mono, signed 16-bit little-endian samples. Use one rate for all raw files in a batch. Container files supply their own rates.
 
-The plugin holds the snapshot in worker memory for up to 60 seconds for matching request attempts. Tool history contains the path and preparation information, not the audio bytes. Pi's transport may keep a previous request in memory for WebSocket continuation. The plugin cannot control transport caches or OpenAI's retention.
+## Permissions and privacy
 
-## Synthetic diagnostic
+Enabling the plugin registers `listen` automatically across Roam. There is **no separate session setting or per-file confirmation**. The main agent can send files when it has **Use** on the selected Codex provider, **Work** on the machine and **Read** enabled in Coding tools. The old **Listen to WAV files** setting has no effect. Turn off **Native audio** on the Plugins page to disable this tool across Roam.
 
-Only in a disposable test copy, set `probeOnly` to `true` in `src/roam/worker.ts` before loading the plugin. This build replaces file listening with `audio_probe` for all agents in that test instance. It generates four seconds of noise and never reads a file.
+Use trusted working folders. Paths must be relative and must not contain symbolic links. The plugin checks parent directories, but it cannot lock them against simultaneous changes. It sends each requested file in full, including metadata. Tool history records paths and preparation information but not audio bytes. The worker holds a snapshot for identical retries for up to 60 seconds. Host transport caches and provider retention are separate.
 
-Ask for one probe and the number of bursts and the one-based index of the burst before the longest internal gap. Compare the answer with `bursts` and `gapAfter` in the tool result details. `NO AUDIO` and provider errors are not successes. Remove the diagnostic build after testing.
+A prepared result is not proof of delivery. If the model reports `NO AUDIO`, do not rely on a listening judgment. Check provider access and the limits below. Try shorter clips in a fresh conversation if needed.
+
+## Limits
+
+Astra accepts up to 20 minutes per clip, 50 MiB per inline data URL (just under 37.5 MiB of file data), and 64 MiB of decoded audio across the request, including prior context. This plugin additionally bounds one call to 32 files and 64 MiB of source data. OpenAI checks codec support, compressed clip duration and the total decoded size. The Codex transport may impose smaller limits.
